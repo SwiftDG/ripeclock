@@ -7,3 +7,4 @@ impact_log.jsonl
 .env
 .DS_Store
 node_modules/
+static/testdata/*.jpg
