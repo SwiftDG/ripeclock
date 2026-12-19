@@ -63,6 +63,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;pa
 /* photo */
 .photo{position:relative;width:100%;aspect-ratio:4/3;border-radius:var(--r-lg);background:var(--crate);border:1.5px solid var(--rule);display:grid;place-items:center;overflow:hidden;color:var(--ink-3);font-size:14.5px;text-align:center;padding:16px}
 .photo img{width:100%;height:100%;object-fit:cover;display:block}
+.photo.has-img{padding:0}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
 
 /* controls */
@@ -114,12 +115,13 @@ input:focus,select:focus{border-color:var(--leaf);background:#fff}
 .best{margin:16px 0 10px;padding:16px;border-radius:16px;background:#f6ecdd;color:var(--ink);border:2px solid var(--leaf)}
 .best .tag{display:inline-block;font-size:12.5px;font-weight:700;color:#fff;background:var(--leaf);padding:3px 10px;border-radius:999px;margin-bottom:8px}
 .best .act{font-family:Fraunces;font-weight:700;font-size:19px;line-height:1.2;letter-spacing:-.015em;margin:0 0 8px}
-.best .num{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:14.5px;color:var(--ink-2)}
+.best .num{font-size:14.5px;color:var(--ink-2);margin-top:2px}
 .best .num b{font-size:25px;color:var(--ink);font-weight:700}
 .rest{display:grid;grid-template-columns:1fr 1fr;gap:9px}
 .alt{padding:11px 12px;border-radius:9px;background:rgba(246,236,221,.08);border:1px solid rgba(246,236,221,.16)}
 .alt .n{font-size:12.5px;color:#c0ab93;line-height:1.3}
 .alt b{display:block;font-size:19px;font-weight:700;margin:3px 0 2px}
+.alt .au{font-size:13px;font-weight:600;color:#c0ab93}
 .alt .loss{font-size:12.5px;color:#e09a8c}
 .alt .loss.ok{color:#8fc08a}
 #doneBtn{margin-top:14px;background:var(--leaf);border-color:var(--leaf-deep);box-shadow:0 2px 0 var(--leaf-deep)}
@@ -277,9 +279,12 @@ input:focus,select:focus{border-color:var(--leaf);background:#fff}
 const $ = id => document.getElementById(id);
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/* Set this to a real price you have checked before filming the demo.
-   It stays 0 so no invented naira figure can ship by accident. */
-const DEMO_PRICE_NAIRA = 0;
+/* A big raffia basket of round tomatoes at Mile 12, Lagos, in December 2026.
+   Nairametrics' market survey put it at 40,000 naira in December, down from
+   54,000 in November. Check it again before filming, because tomato prices in
+   Lagos move week to week. Set it to 0 to leave the demo price blank. */
+const DEMO_PRICE_NAIRA = 40000;
+const DEMO_KG_PER_BASKET = 50;   // a big raffia basket, not a small one
 
 const STAGES = [
   ["green",     "Mature green", "#6f9b45"],
@@ -362,7 +367,14 @@ function countTo(el, to, fmt){
     if (k < 1) requestAnimationFrame(step);
   })(t0);
 }
-const naira = n => "\u20A6" + Math.round(n).toLocaleString("en-NG");
+// The kilogram figures are estimates, so quoting money to the last naira
+// would claim a precision the model does not have. Round to match.
+function roundMoney(n){
+  const a = Math.abs(n);
+  const step = a >= 100000 ? 5000 : a >= 10000 ? 1000 : a >= 1000 ? 100 : 10;
+  return Math.round(n / step) * step;
+}
+const naira = n => "\u20A6" + roundMoney(n).toLocaleString("en-NG");
 
 /* ---------- stage strip ---------- */
 $("strip").innerHTML = STAGES.map(s =>
@@ -386,8 +398,16 @@ $("file").onchange = e => { const f = e.target.files[0]; if (f) loadImg(URL.crea
 
 function loadImg(src){
   const img = new Image();
-  img.onload = () => { $("photo").innerHTML = ""; $("photo").appendChild(img); analyse(img); };
-  img.onerror = () => { $("photo").textContent = "That image would not open. Try another, or set the stage yourself."; };
+  img.onload = () => {
+    $("photo").innerHTML = "";
+    $("photo").classList.add("has-img");
+    $("photo").appendChild(img);
+    analyse(img);
+  };
+  img.onerror = () => {
+    $("photo").classList.remove("has-img");
+    $("photo").textContent = "That image would not open. Try another, or tap a colour below.";
+  };
   img.src = src;
 }
 
@@ -623,7 +643,10 @@ function render(r, body){
   $("bestWrap").innerHTML =
     `<div class="best"><span class="tag">Best move</span>
       <p class="act">${best.text}</p>
-      <div class="num"><span><b>${fmtHours(best.hours_left)}</b> ${unitFor(best.hours_left)}${saved > 0 ? `, keeps <b>${saved.toFixed(0)} kg</b>${savedN ? ` worth ${naira(savedN)}` : ""}` : ", nothing spoils"}</span></div>
+      <div class="num"><span><b>${fmtHours(best.hours_left)}</b> ${unitFor(best.hours_left)}</span></div>
+      ${saved > 0
+        ? `<div class="num"><span>saves <b>${saved.toFixed(0)} kg</b> against the sun${savedN ? `, about ${naira(savedN)}` : ""}</span></div>`
+        : `<div class="num"><span>nothing spoils</span></div>`}
     </div>`;
   if (!REDUCED){
     const el = $("bestWrap").firstElementChild;
@@ -634,7 +657,7 @@ function render(r, body){
   $("rest").innerHTML = r.options.filter(o => o.option !== best.option).map(o => {
     const kl = r.advice.expected_kg_lost[o.option];
     return `<div class="alt"><div class="n">${o.text}</div>
-      <b>${fmtHours(o.hours_left)}</b>
+      <b>${fmtHours(o.hours_left)} <span class="au">${o.hours_left >= 48 ? "days" : "hours"}</span></b>
       <div class="loss ${kl ? "" : "ok"}">${kl ? kl + " kg spoils" : "nothing spoils"}</div></div>`;
   }).join("");
 
@@ -697,13 +720,19 @@ $("demoBtn").onclick = () => {
   $("demoBtn").setAttribute("aria-pressed", String(demo));
   if (!demo){ $("srcWrap").innerHTML = ""; return; }
   $("baskets").value = 4;
-  $("kg").value = 25;
+  $("kg").value = DEMO_KG_PER_BASKET;
   $("hours").value = 144;
   if (DEMO_PRICE_NAIRA > 0) $("price").value = DEMO_PRICE_NAIRA;
   $("err").textContent = "";
   $("offline").classList.add("hidden");
   const img = new Image();
-  img.onload = () => { $("photo").innerHTML = ""; $("photo").appendChild(img); analyse(img); setTimeout(() => run({}), 350); };
+  img.onload = () => {
+    $("photo").innerHTML = "";
+    $("photo").classList.add("has-img");
+    $("photo").appendChild(img);
+    analyse(img);
+    setTimeout(() => run({}), 350);
+  };
   img.onerror = () => run({});
   img.src = "/static/sample.jpg";
 };

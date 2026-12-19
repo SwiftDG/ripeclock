@@ -53,7 +53,7 @@ Open-Meteo is not always reachable from a market. If the request fails, RipeCloc
 
 The toggle in the header replays a real Open-Meteo response for Lagos, recorded once into `app/demo_forecast.json`. It sets a realistic scenario (4 baskets, 25 kg each, six days to sell), runs the real colour analysis on the sample image, and produces the same numbers on every take. That makes a screen recording repeatable and means the demo does not depend on venue wifi. The screen says "Demo mode, a recorded Lagos forecast" whenever it is on, so a recorded run can never be mistaken for a live one.
 
-The price field stays empty in demo mode on purpose, so no invented naira figure can ship by accident. Set `DEMO_PRICE_NAIRA` at the top of the script in `static/index.html` to a price you have actually checked before filming.
+The demo price is 40,000 naira for a big raffia basket of round tomatoes, which is what Nairametrics' December 2026 survey of Lagos markets recorded at Mile 12, down from 54,000 naira in November. It sits in `DEMO_PRICE_NAIRA` at the top of the script in `static/index.html`, next to `DEMO_KG_PER_BASKET`, which is 50 because that price is quoted for a big basket rather than a small one. Lagos tomato prices move week to week, so check the figure again before filming and change that one constant. Setting it to 0 leaves the price blank.
 
 ## Assumptions (estimates to calibrate)
 
@@ -81,7 +81,7 @@ uvicorn app.main:app --reload
 pytest -q
 ```
 
-`static/sample.jpg` is a reference image for testing the colour reader, not a photograph of a real market. Use a real photo of real fruit for the demo video.
+`static/sample.jpg` is a generated reference image, not a photograph of a real market, and it is there so the colour reader can be exercised without a camera. Use a real photo of real fruit for the demo video.
 
 Optional: `export GEMINI_API_KEY=...` to turn on the AI damage check. The key is never committed; on Render it goes in the environment settings.
 
