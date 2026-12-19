@@ -1,0 +1,4 @@
+# Only needed to run the browser tests in tests/test_browser.py and
+# tests/test_colour_reader.py. The app itself needs requirements.txt alone.
+playwright>=1.40
+pillow>=10

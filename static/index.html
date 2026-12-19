@@ -394,19 +394,65 @@ function loadImg(src){
 // Keep the strongly coloured pixels (the fruit), drop background and basket,
 // then measure how much of that surface has turned red. Same idea as the USDA
 // colour classes, which go by the share of the surface that is red.
+const TEXTURE_MAX = 0.03;   // weave is fine texture, tomato skin is smooth
+const MIN_FRUIT_FRAC = 0.08; // the fruit has to fill a real part of the frame
+const MIN_MEDIAN_V = 0.30;  // below this the photo is too dark to judge
+
+// Separable box blur. Comparing a pixel with its blurred neighbourhood tells
+// a woven basket from fruit: brown weave and orange tomato sit in the same
+// hue and saturation range, so colour alone cannot separate them, but weave
+// is high frequency and the skin of a tomato is not.
+function boxBlur(src, W, H, r){
+  const tmp = new Float32Array(W * H), out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++){
+    const row = y * W; let acc = 0;
+    for (let x = -r; x < W; x++){
+      if (x + r < W) acc += src[row + x + r];
+      if (x - r - 1 >= 0) acc -= src[row + x - r - 1];
+      if (x >= 0) tmp[row + x] = acc / (Math.min(x + r, W - 1) - Math.max(x - r, 0) + 1);
+    }
+  }
+  for (let x = 0; x < W; x++){
+    let acc = 0;
+    for (let y = -r; y < H; y++){
+      if (y + r < H) acc += tmp[(y + r) * W + x];
+      if (y - r - 1 >= 0) acc -= tmp[(y - r - 1) * W + x];
+      if (y >= 0) out[y * W + x] = acc / (Math.min(y + r, H - 1) - Math.max(y - r, 0) + 1);
+    }
+  }
+  return out;
+}
+
+function rejectPhoto(message){
+  stage = null;
+  [...$("strip").children].forEach(b => b.setAttribute("aria-pressed", "false"));
+  $("visionNote").textContent = "";
+  $("stageRead").innerHTML = `<span>${message}</span>`;
+}
+
 function analyse(img){
   const W = 200, H = Math.max(1, Math.round(200 * img.naturalHeight / img.naturalWidth));
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
-  const x = c.getContext("2d", { willReadFrequently: true });
-  x.drawImage(img, 0, 0, W, H);
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, W, H);
   let d;
-  try { d = x.getImageData(0, 0, W, H).data; }
-  catch (e) { $("stageRead").innerHTML = "<span>Could not read that image. Set the stage yourself.</span>"; return; }
+  try { d = ctx.getImageData(0, 0, W, H).data; }
+  catch (e) { rejectPhoto("Could not read that image. Tap a colour above instead."); return; }
+
+  const total = W * H;
+  const lum = new Float32Array(total);
+  for (let i = 0, p = 0; i < total; i++, p += 4)
+    lum[i] = (0.299 * d[p] + 0.587 * d[p+1] + 0.114 * d[p+2]) / 255;
+  const blur = boxBlur(lum, W, H, 3);
+
   let red = 0, orange = 0, green = 0, dark = 0, n = 0;
-  for (let i = 0; i < d.length; i += 4){
-    const r = d[i] / 255, g = d[i+1] / 255, b = d[i+2] / 255;
+  const vals = new Float32Array(total);
+  for (let i = 0, p = 0; i < total; i++, p += 4){
+    const r = d[p] / 255, g = d[p+1] / 255, b = d[p+2] / 255;
     const mx = Math.max(r,g,b), mn = Math.min(r,g,b), v = mx, s = mx ? (mx - mn) / mx : 0;
+    if (s < 0.35 || v < 0.15) continue;                   // background and deep shadow
+    if (Math.abs(lum[i] - blur[i]) > TEXTURE_MAX) continue; // basket weave
     let h = 0;
     if (mx !== mn){
       if (mx === r) h = 60 * (((g - b) / (mx - mn)) % 6);
@@ -414,20 +460,36 @@ function analyse(img){
       else h = 60 * ((r - g) / (mx - mn) + 4);
     }
     if (h < 0) h += 360;
-    if (s < 0.35 || v < 0.15) continue;             // background, shadow, weave
     const fruit = (h <= 40 || h >= 330) || (h >= 55 && h <= 150);
     if (!fruit) continue;
-    if (h > 15 && h <= 40 && (s < 0.6 || v < 0.45)) continue;  // brown basket, not orange fruit
+    // Rot is dull, dark and smooth. Bare wood shares that colour but not that
+    // smoothness, and the texture test above has already removed the weave, so
+    // dull patches are exempt from the brown-wood rule. Without this exemption
+    // the wood rule throws away the very pixels that show rot.
+    const dull = v < 0.30 && s < 0.60;
+    if (!dull && h > 15 && h <= 40 && (s < 0.6 || v < 0.45)) continue;  // bare wood
+    vals[n] = v;
     n++;
-    if (v < 0.32) dark++;
+    if (dull) dark++;
     if (h <= 15 || h >= 330) red++; else if (h <= 40) orange++; else green++;
   }
-  if (n < 200){
-    $("stageRead").innerHTML = "<span>Not much fruit in that frame. Move closer, or tap a colour above.</span>";
+
+  if (n < MIN_FRUIT_FRAC * total){
+    rejectPhoto("Not much fruit in that frame. Hold the phone closer, or tap a colour above.");
     return;
   }
+  const sorted = Array.prototype.slice.call(vals, 0, n).sort((a, b) => a - b);
+  if (sorted[n >> 1] < MIN_MEDIAN_V){
+    rejectPhoto("Too dark to read. Try again in better light, or tap a colour above.");
+    return;
+  }
+
   const rf = red/n, of = orange/n, gf = green/n, df = dark/n;
-  setStage(stageFrom(rf, of, gf, df), Math.round((rf + 0.5 * of) * 100) + "% of the fruit has turned red");
+  const st = stageFrom(rf, of, gf, df);
+  const why = st === "overripe"
+    ? Math.round(df * 100) + "% of the fruit looks dark or soft"
+    : Math.round((rf + 0.5 * of) * 100) + "% of the fruit has turned red";
+  setStage(st, why);
   checkDamage(c);
 }
 function stageFrom(r, o, g, dk){

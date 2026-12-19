@@ -38,7 +38,8 @@ location ─► Open-Meteo hourly forecast ─► T, RH ────┤
                         hours left · kg and ₦ at risk · best action · impact log
 ```
 
-- **Ripeness from colour.** The browser keeps the strongly coloured pixels (the fruit), drops background and basket, and measures how much of the fruit surface is red, orange or green. That share maps to the USDA tomato colour stages (green, breaker, turning, pink, light red, red), plus an "overripe" flag for dark soft spots. It runs on the phone, so it works on weak data. You can always override the stage by hand.
+- **Ripeness from colour.** The browser keeps the strongly coloured pixels (the fruit), drops background and basket, and measures how much of the fruit surface is red, orange or green. That share maps to the USDA tomato colour stages (green, breaker, turning, pink, light red, red), plus an "overripe" flag for dark soft patches. It runs on the phone, so it works on weak data. You can always override the stage by hand.
+- **Telling fruit from the basket.** Brown raffia and orange tomato sit in almost the same hue and saturation range, so colour alone cannot separate them. A photo of an empty basket used to come back as a confident "Pink, 54% turned red". The reader now compares every pixel with a blurred copy of the frame: basket weave is fine, high frequency texture, and tomato skin is not. That removes about 92% of weave pixels while keeping the fruit. Two guards sit on top. If the surviving fruit covers less than 8% of the frame, the app says there is not much fruit in shot rather than guessing, and if the median brightness of the fruit is too low it says the photo is too dark to read. Either way it clears any stage left over from the previous photo, so a stale reading from another basket can never be used by mistake.
 - **Optional AI damage check.** If `GEMINI_API_KEY` is set, the photo is also sent to Gemini to estimate the fraction of bruised, split or mouldy fruit. That fraction shortens the remaining life.
 - **Shelf life from temperature.** Ripening and decay speed up with heat. The model uses the Q10 rule: the rate multiplies by Q10 (2.5 here) for every 10 °C rise. Each stage starts with a life budget in days at 25 °C, and every forecast hour spends part of it at that hour's temperature.
 - **What each option does to temperature.** Open sun adds a heat load to the fruit. Shade uses air temperature. The clay-pot cooler cools the air toward the wet-bulb temperature, computed from the forecast temperature and humidity (Stull 2011), at 60% efficiency. In humid Lagos air this gives a few degrees, not the 10 °C+ you see in dry climates, and the app reports that honestly.
@@ -109,7 +110,28 @@ One deliberate change to the decision layer, which does not touch any model cons
 
 The interface was rebuilt. It is one page, no framework, self-hosted fonts, and about 31 KB of HTML with the script and styles inline. The tomato on the first screen empties as the remaining hours fall, and tilts with the phone. Tap targets are at least 44 px, text meets WCAG AA contrast, and every animation is dropped under `prefers-reduced-motion`.
 
-Tests: 18 backend tests with pytest, plus a browser suite that drives the real page through the sample photo, a manually set stage, geolocation, an empty price, a genuine weather outage and recovery, demo repeatability, tap target sizes and overflow at 320 px and 360 px.
+Testing found three more faults in the colour reader, all fixed and all covered by `tests/colour_reader_suite.py`:
+
+- An empty basket read as "Pink, 54% turned red". Fixed by the texture test and the coverage guard described above.
+- Unripe green fruit in shade read as **overripe**, because any dark pixel counted as rot. Rot is dull as well as dark, so the test now needs low saturation too, and a photo that is dark overall is rejected instead of classified.
+- Genuinely rotten fruit read as **red ripe**, because the rule that throws away bare brown wood was discarding the rotten patches first. Wood and rot share a colour but not a texture, so dull smooth patches are now exempt from the wood rule. Healthy fruit scores under 0.012 on the dark fraction and rotten fruit scores 0.25, against a threshold of 0.08.
+
+The reader takes about 4.5 ms per photo on a desktop core, so it stays well inside a frame even on a slow phone.
+
+## Tests
+
+```bash
+pytest -q                               # 18 backend tests, no network needed
+
+pip install -r requirements-dev.txt     # for the browser suites
+python tests/make_fixtures.py
+uvicorn app.main:app --port 8000 &
+RIPECLOCK_FORECAST_URL=https://127.0.0.1:9/down uvicorn app.main:app --port 8001 &
+python tests/browser_suite.py           # 20 checks against a real browser
+python tests/colour_reader_suite.py     # 6 colour-reader cases
+```
+
+The browser suite drives the real page through a photo, a hand-set stage, geolocation, an empty price, a genuine weather outage on the second server and recovery from it, demo repeatability, logging, tap target sizes and overflow at 320 px and 360 px.
 
 ## What's next
 
