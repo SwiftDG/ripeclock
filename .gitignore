@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+impact_log.jsonl
+.env
+.DS_Store
+node_modules/
