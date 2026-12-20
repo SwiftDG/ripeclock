@@ -48,6 +48,30 @@ def _current_hour_index(times: list[str], utc_offset_s: int) -> int:
         return 0
 
 
+async def _fetch_forecast(params: dict) -> dict:
+    """GET the forecast, trying IPv4 first.
+
+    api.open-meteo.com publishes both A and AAAA records. httpx does not do
+    Happy Eyeballs: it connects to the first address the resolver hands back
+    and gives up if that fails. Plenty of container hosts, Render included,
+    resolve AAAA but have no working IPv6 route, so the request dies at once
+    with "Network is unreachable" while curl on the same box succeeds. Pinning
+    the local address to 0.0.0.0 forces IPv4. The second attempt without it
+    covers any host that is IPv6 only.
+    """
+    attempts = [httpx.AsyncHTTPTransport(local_address="0.0.0.0"), None]
+    last: Exception | None = None
+    for transport in attempts:
+        try:
+            async with httpx.AsyncClient(timeout=10, transport=transport) as c:
+                r = await c.get(FORECAST_URL, params=params)
+                r.raise_for_status()
+                return r.json()
+        except Exception as e:  # noqa: BLE001 - the caller decides what to do
+            last = e
+    raise last if last else RuntimeError("forecast failed with no error")
+
+
 async def get_forecast(lat: float, lon: float) -> list[Hour]:
     """Hourly temperature and humidity for the next 4 days from Open-Meteo (free, no key)."""
     key = (round(lat, 2), round(lon, 2))
@@ -57,10 +81,7 @@ async def get_forecast(lat: float, lon: float) -> list[Hour]:
     params = {"latitude": lat, "longitude": lon,
               "hourly": "temperature_2m,relative_humidity_2m",
               "forecast_days": 4, "timezone": "auto"}
-    async with httpx.AsyncClient(timeout=10) as c:
-        r = await c.get(FORECAST_URL, params=params)
-        r.raise_for_status()
-        payload = r.json()
+    payload = await _fetch_forecast(params)
     h = payload["hourly"]
     times = h.get("time") or []
     offset = int(payload.get("utc_offset_seconds", 0))
@@ -227,3 +248,32 @@ async def vision_check(p: PhotoIn):
                 "comment": data.get("comment", "")}
     except Exception as e:
         return {"available": False, "error": str(e)[:200]}
+
+
+@app.get("/api/diag")
+async def diag():
+    """Is the weather service reachable from wherever this is deployed?
+
+    The plan endpoint hides the underlying error behind a message written for
+    a trader, which is right for them and useless for debugging a deployment.
+    This reports what actually happened.
+    """
+    import socket
+    out: dict = {"forecast_url": FORECAST_URL}
+    try:
+        infos = socket.getaddrinfo("api.open-meteo.com", 443, proto=socket.IPPROTO_TCP)
+        out["resolves_to"] = sorted({i[4][0] for i in infos})
+    except Exception as e:
+        out["resolves_to"] = f"lookup failed: {e}"
+    t0 = time.time()
+    try:
+        hours = await get_forecast(6.5244, 3.3792)
+        out["ok"] = True
+        out["hours"] = len(hours)
+        out["first_hour"] = {"temp_c": hours[0].temp_c, "rh_pct": hours[0].rh_pct}
+    except Exception as e:
+        out["ok"] = False
+        out["error_type"] = type(e).__name__
+        out["error"] = str(e)[:400]
+    out["seconds"] = round(time.time() - t0, 2)
+    return out

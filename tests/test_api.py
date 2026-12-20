@@ -126,3 +126,69 @@ def test_hopeless_stock_is_sent_to_a_processor():
                  price_per_basket=40000, hours_to_sell=96)
     assert adv.sell_to_processor
     assert "processor" in adv.headline
+
+
+# --- outbound transport ----------------------------------------------------
+
+def test_forecast_falls_back_to_the_default_transport(monkeypatch):
+    """IPv4 is tried first; if that route is dead the plain client still runs."""
+    import asyncio
+    seen = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"ok": True}
+
+    class FakeClient:
+        def __init__(self, *a, transport=None, **k):
+            self.transport = transport
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, params=None):
+            seen.append(self.transport)
+            if self.transport is not None:          # the IPv4-pinned attempt
+                raise OSError("Network is unreachable")
+            return FakeResponse()
+
+    monkeypatch.setattr(m.httpx, "AsyncClient", FakeClient)
+    assert asyncio.run(m._fetch_forecast({})) == {"ok": True}
+    assert len(seen) == 2 and seen[0] is not None and seen[1] is None
+
+
+def test_forecast_raises_when_both_attempts_fail(monkeypatch):
+    import asyncio
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, params=None):
+            raise OSError("Network is unreachable")
+
+    monkeypatch.setattr(m.httpx, "AsyncClient", FakeClient)
+    with pytest.raises(OSError):
+        asyncio.run(m._fetch_forecast({}))
+
+
+def test_diag_reports_a_failure_instead_of_crashing(client, monkeypatch):
+    async def fail(*a, **k):
+        raise RuntimeError("Network is unreachable")
+    monkeypatch.setattr(m, "get_forecast", fail)
+    body = client.get("/api/diag").json()
+    assert body["ok"] is False
+    assert body["error_type"] == "RuntimeError"
+    assert "unreachable" in body["error"]

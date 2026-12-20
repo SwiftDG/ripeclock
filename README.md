@@ -51,7 +51,7 @@ Open-Meteo is not always reachable from a market. If the request fails, RipeCloc
 
 ## Demo mode
 
-The toggle in the header replays a real Open-Meteo response for Lagos, recorded once into `app/demo_forecast.json`. It sets a realistic scenario (4 baskets, 25 kg each, six days to sell), runs the real colour analysis on the sample image, and produces the same numbers on every take. That makes a screen recording repeatable and means the demo does not depend on venue wifi. The screen says "Demo mode, a recorded Lagos forecast" whenever it is on, so a recorded run can never be mistaken for a live one.
+The toggle in the header replays a real Open-Meteo response for Lagos, recorded once into `app/demo_forecast.json`. It sets a realistic scenario (4 big baskets of 50 kg, six days to sell), runs the real colour analysis on the sample image, and produces the same numbers on every take. That makes a screen recording repeatable and means the demo does not depend on venue wifi. The screen says "Demo mode, a recorded Lagos forecast" whenever it is on, so a recorded run can never be mistaken for a live one.
 
 The demo price is 40,000 naira for a big raffia basket of round tomatoes, which is what Nairametrics' December 2026 survey of Lagos markets recorded at Mile 12, down from 54,000 naira in November. It sits in `DEMO_PRICE_NAIRA` at the top of the script in `static/index.html`, next to `DEMO_KG_PER_BASKET`, which is 50 because that price is quoted for a big basket rather than a small one. Lagos tomato prices move week to week, so check the figure again before filming and change that one constant. Setting it to 0 leaves the price blank.
 
