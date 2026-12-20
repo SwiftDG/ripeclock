@@ -128,67 +128,113 @@ def test_hopeless_stock_is_sent_to_a_processor():
     assert "processor" in adv.headline
 
 
-# --- outbound transport ----------------------------------------------------
+# --- forecast sources ------------------------------------------------------
 
-def test_forecast_falls_back_to_the_default_transport(monkeypatch):
-    """IPv4 is tried first; if that route is dead the plain client still runs."""
-    import asyncio
-    seen = []
-
-    class FakeResponse:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"ok": True}
-
-    class FakeClient:
-        def __init__(self, *a, transport=None, **k):
-            self.transport = transport
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def get(self, url, params=None):
-            seen.append(self.transport)
-            if self.transport is not None:          # the IPv4-pinned attempt
-                raise OSError("Network is unreachable")
-            return FakeResponse()
-
-    monkeypatch.setattr(m.httpx, "AsyncClient", FakeClient)
-    assert asyncio.run(m._fetch_forecast({})) == {"ok": True}
-    assert len(seen) == 2 and seen[0] is not None and seen[1] is None
+import datetime as _dt
 
 
-def test_forecast_raises_when_both_attempts_fail(monkeypatch):
+def _metno_payload(n_hourly=4, n_sixhourly=2):
+    base = _dt.datetime.now(_dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    ts = []
+    for i in range(n_hourly):
+        ts.append({"time": (base + _dt.timedelta(hours=i)).strftime("%Y-%m-%dT%H:00:00Z"),
+                   "data": {"instant": {"details": {"air_temperature": 30.0 + i,
+                                                    "relative_humidity": 70}}}})
+    for j in range(n_sixhourly):
+        at = base + _dt.timedelta(hours=n_hourly - 1 + 6 * (j + 1))
+        ts.append({"time": at.strftime("%Y-%m-%dT%H:00:00Z"),
+                   "data": {"instant": {"details": {"air_temperature": 25.0,
+                                                    "relative_humidity": 90}}}})
+    return {"properties": {"timeseries": ts}}
+
+
+def test_met_no_holds_each_point_for_the_gap_it_covers(monkeypatch):
+    """Six-hourly entries must not be squeezed into one hour each."""
     import asyncio
 
-    class FakeClient:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def get(self, url, params=None):
-            raise OSError("Network is unreachable")
-
-    monkeypatch.setattr(m.httpx, "AsyncClient", FakeClient)
-    with pytest.raises(OSError):
-        asyncio.run(m._fetch_forecast({}))
+    async def fake(url, params):
+        return _metno_payload()
+    monkeypatch.setattr(m, "_get_json", fake)
+    hours = asyncio.run(m._from_met_no(6.5, 3.4))
+    # 3 one-hour gaps, then one entry covering 6 hours, then a 6-hour entry,
+    # then the last point held for one hour
+    assert len(hours) == 3 + 6 + 6 + 1
+    assert hours[0].temp_c == 30.0
+    assert hours[-1].temp_c == 25.0
 
 
-def test_diag_reports_a_failure_instead_of_crashing(client, monkeypatch):
-    async def fail(*a, **k):
-        raise RuntimeError("Network is unreachable")
-    monkeypatch.setattr(m, "get_forecast", fail)
+def test_forecast_falls_back_to_met_no(monkeypatch):
+    import asyncio
+    m._forecast_cache.clear()
+    calls = []
+
+    async def om_fails(lat, lon):
+        calls.append("open_meteo")
+        raise RuntimeError("429 Too Many Requests")
+
+    async def metno_works(lat, lon):
+        calls.append("met_no")
+        return [Hour(31, 70)] * 48
+
+    monkeypatch.setattr(m, "_from_open_meteo", om_fails)
+    monkeypatch.setattr(m, "_from_met_no", metno_works)
+    hours, source = asyncio.run(m.get_forecast(6.5, 3.4))
+    assert calls == ["open_meteo", "met_no"]
+    assert source == "live_backup" and len(hours) == 48
+
+
+def test_forecast_serves_a_stale_cache_when_every_source_fails(monkeypatch):
+    import asyncio
+    import time as _time
+    m._forecast_cache.clear()
+    # a cache entry older than the 30 minute freshness window
+    m._forecast_cache[(6.5, 3.4)] = (_time.time() - 7200, [Hour(29, 75)] * 24)
+
+    async def boom(lat, lon):
+        raise RuntimeError("down")
+    monkeypatch.setattr(m, "_from_open_meteo", boom)
+    monkeypatch.setattr(m, "_from_met_no", boom)
+    hours, source = asyncio.run(m.get_forecast(6.5, 3.4))
+    assert source == "cached" and len(hours) == 24
+    m._forecast_cache.clear()
+
+
+def test_forecast_raises_when_everything_fails_and_nothing_is_cached(monkeypatch):
+    import asyncio
+    m._forecast_cache.clear()
+
+    async def boom(lat, lon):
+        raise RuntimeError("down")
+    monkeypatch.setattr(m, "_from_open_meteo", boom)
+    monkeypatch.setattr(m, "_from_met_no", boom)
+    with pytest.raises(RuntimeError):
+        asyncio.run(m.get_forecast(6.5, 3.4))
+
+
+def test_a_cached_forecast_is_labelled_for_the_trader(client, monkeypatch):
+    import time as _time
+    m._forecast_cache.clear()
+    m._forecast_cache[(6.52, 3.38)] = (_time.time() - 7200, [Hour(29, 75)] * 48)
+
+    async def boom(lat, lon):
+        raise RuntimeError("down")
+    monkeypatch.setattr(m, "_from_open_meteo", boom)
+    monkeypatch.setattr(m, "_from_met_no", boom)
+    body = client.post("/api/plan", json={"stage": "red"}).json()
+    assert body["forecast_source"] == "cached"
+    m._forecast_cache.clear()
+
+
+def test_diag_reports_each_source_separately(client, monkeypatch):
+    async def om_fails(lat, lon):
+        raise RuntimeError("429 Too Many Requests")
+
+    async def metno_works(lat, lon):
+        return [Hour(31, 70)] * 48
+    monkeypatch.setattr(m, "_from_open_meteo", om_fails)
+    monkeypatch.setattr(m, "_from_met_no", metno_works)
     body = client.get("/api/diag").json()
-    assert body["ok"] is False
-    assert body["error_type"] == "RuntimeError"
-    assert "unreachable" in body["error"]
+    assert body["ok"] is True
+    assert body["sources"]["open_meteo"]["ok"] is False
+    assert "429" in body["sources"]["open_meteo"]["error"]
+    assert body["sources"]["met_no"]["ok"] is True

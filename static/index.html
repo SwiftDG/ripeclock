@@ -621,6 +621,7 @@ function render(r, body){
   $("srcWrap").innerHTML =
       r.forecast_source === "demo"   ? '<span class="srcflag">Demo mode, a recorded Lagos forecast</span>'
     : r.forecast_source === "manual" ? '<span class="srcflag">Your own reading, held steady</span>'
+    : r.forecast_source === "cached" ? '<span class="srcflag">The last forecast we could fetch, not a fresh one</span>'
     : "";
 
   spark(r.forecast.map(h => h.temp_c), sun.hours_left);

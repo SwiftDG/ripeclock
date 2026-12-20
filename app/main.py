@@ -23,6 +23,8 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 LOG_PATH = pathlib.Path(os.getenv("RIPECLOCK_LOG", ROOT / "impact_log.jsonl"))
 FORECAST_URL = os.getenv("RIPECLOCK_FORECAST_URL", "https://api.open-meteo.com/v1/forecast")
+MET_NO_URL = os.getenv("RIPECLOCK_METNO_URL",
+                       "https://api.met.no/weatherapi/locationforecast/2.0/compact")
 _forecast_cache: dict[tuple, tuple[float, list[Hour]]] = {}
 
 
@@ -48,51 +50,96 @@ def _current_hour_index(times: list[str], utc_offset_s: int) -> int:
         return 0
 
 
-async def _fetch_forecast(params: dict) -> dict:
-    """GET the forecast, trying IPv4 first.
+USER_AGENT = os.getenv(
+    "RIPECLOCK_USER_AGENT",
+    "RipeClock/1.0 (https://github.com/SwiftDG/ripeclock)")
 
-    api.open-meteo.com publishes both A and AAAA records. httpx does not do
-    Happy Eyeballs: it connects to the first address the resolver hands back
-    and gives up if that fails. Plenty of container hosts, Render included,
-    resolve AAAA but have no working IPv6 route, so the request dies at once
-    with "Network is unreachable" while curl on the same box succeeds. Pinning
-    the local address to 0.0.0.0 forces IPv4. The second attempt without it
-    covers any host that is IPv6 only.
+
+async def _get_json(url: str, params: dict) -> dict:
+    async with httpx.AsyncClient(timeout=12, headers={"User-Agent": USER_AGENT}) as c:
+        r = await c.get(url, params=params)
+        r.raise_for_status()
+        return r.json()
+
+
+async def _from_open_meteo(lat: float, lon: float) -> list[Hour]:
+    payload = await _get_json(FORECAST_URL, {
+        "latitude": lat, "longitude": lon,
+        "hourly": "temperature_2m,relative_humidity_2m",
+        "forecast_days": 4, "timezone": "auto"})
+    h = payload["hourly"]
+    start = _current_hour_index(h.get("time") or [],
+                                int(payload.get("utc_offset_seconds", 0)))
+    return [Hour(t, rh)
+            for t, rh in zip(h["temperature_2m"][start:], h["relative_humidity_2m"][start:])
+            if t is not None and rh is not None]
+
+
+async def _from_met_no(lat: float, lon: float) -> list[Hour]:
+    """Backup forecast from the Norwegian Meteorological Institute.
+
+    Open-Meteo's free tier limits by IP address, and a shared host such as a
+    free Render instance can already be over that limit through no fault of
+    ours: the deployed app got 429 on its first ever call. met.no is free,
+    needs no key, and asks only for a User-Agent that identifies the caller.
+    Its timestamps are UTC, and it drops to six-hourly after about three
+    days, which is past the window this model needs.
     """
-    attempts = [httpx.AsyncHTTPTransport(local_address="0.0.0.0"), None]
-    last: Exception | None = None
-    for transport in attempts:
-        try:
-            async with httpx.AsyncClient(timeout=10, transport=transport) as c:
-                r = await c.get(FORECAST_URL, params=params)
-                r.raise_for_status()
-                return r.json()
-        except Exception as e:  # noqa: BLE001 - the caller decides what to do
-            last = e
-    raise last if last else RuntimeError("forecast failed with no error")
+    payload = await _get_json(MET_NO_URL, {"lat": round(lat, 4), "lon": round(lon, 4)})
+    now = dt.datetime.now(dt.timezone.utc)
+    points: list[tuple[dt.datetime, float, float]] = []
+    for entry in payload["properties"]["timeseries"]:
+        when = dt.datetime.fromisoformat(entry["time"].replace("Z", "+00:00"))
+        if when < now - dt.timedelta(hours=1):
+            continue
+        d = entry["data"]["instant"]["details"]
+        t, rh = d.get("air_temperature"), d.get("relative_humidity")
+        if t is not None and rh is not None:
+            points.append((when, float(t), float(rh)))
+
+    # met.no is hourly for about two and a half days and six-hourly after
+    # that. Taking one Hour per entry would quietly squeeze six hours into
+    # one and make the stock look longer-lived than it is, so each point is
+    # held for the gap until the next one.
+    hours: list[Hour] = []
+    for i, (when, t, rh) in enumerate(points):
+        if i + 1 < len(points):
+            span = round((points[i + 1][0] - when).total_seconds() / 3600)
+        else:
+            span = 1
+        hours.extend([Hour(t, rh)] * max(1, min(12, span)))
+        if len(hours) >= 96:
+            break
+    return hours[:96]
 
 
-async def get_forecast(lat: float, lon: float) -> list[Hour]:
-    """Hourly temperature and humidity for the next 4 days from Open-Meteo (free, no key)."""
+async def get_forecast(lat: float, lon: float) -> tuple[list[Hour], str]:
+    """Hourly temperature and humidity, with a backup source and a stale cache.
+
+    Returns the hours and where they came from. Open-Meteo first, met.no if
+    that fails, and failing both, whatever we last managed to fetch for this
+    place rather than nothing at all. Only when there is no cache either does
+    this raise, and the app then asks the trader for a reading.
+    """
     key = (round(lat, 2), round(lon, 2))
     hit = _forecast_cache.get(key)
     if hit and time.time() - hit[0] < 1800:
-        return hit[1]
-    params = {"latitude": lat, "longitude": lon,
-              "hourly": "temperature_2m,relative_humidity_2m",
-              "forecast_days": 4, "timezone": "auto"}
-    payload = await _fetch_forecast(params)
-    h = payload["hourly"]
-    times = h.get("time") or []
-    offset = int(payload.get("utc_offset_seconds", 0))
-    start = _current_hour_index(times, offset)
-    hours = [Hour(t, rh)
-             for t, rh in zip(h["temperature_2m"][start:], h["relative_humidity_2m"][start:])
-             if t is not None and rh is not None]
-    if not hours:
-        raise ValueError("forecast had no usable hours")
-    _forecast_cache[key] = (time.time(), hours)
-    return hours
+        return hit[1], "live"
+
+    errors = []
+    for source, fetch in (("live", _from_open_meteo), ("live_backup", _from_met_no)):
+        try:
+            hours = await fetch(lat, lon)
+            if not hours:
+                raise ValueError("no usable hours in the response")
+            _forecast_cache[key] = (time.time(), hours)
+            return hours, source
+        except Exception as e:  # noqa: BLE001 - try the next source
+            errors.append(f"{source}: {type(e).__name__}: {str(e)[:120]}")
+
+    if hit:
+        return hit[1], "cached"
+    raise RuntimeError("; ".join(errors))
 
 
 DEMO_PATH = pathlib.Path(__file__).resolve().parent / "demo_forecast.json"
@@ -156,7 +203,7 @@ async def make_plan(p: PlanIn):
         hours, source = flat_forecast(p.manual_temp_c, rh), "manual"
     else:
         try:
-            hours, source = await get_forecast(p.lat, p.lon), "live"
+            hours, source = await get_forecast(p.lat, p.lon)
         except Exception as e:
             raise HTTPException(
                 503,
@@ -265,15 +312,18 @@ async def diag():
         out["resolves_to"] = sorted({i[4][0] for i in infos})
     except Exception as e:
         out["resolves_to"] = f"lookup failed: {e}"
-    t0 = time.time()
-    try:
-        hours = await get_forecast(6.5244, 3.3792)
-        out["ok"] = True
-        out["hours"] = len(hours)
-        out["first_hour"] = {"temp_c": hours[0].temp_c, "rh_pct": hours[0].rh_pct}
-    except Exception as e:
-        out["ok"] = False
-        out["error_type"] = type(e).__name__
-        out["error"] = str(e)[:400]
-    out["seconds"] = round(time.time() - t0, 2)
+    out["sources"] = {}
+    for name, fetch in (("open_meteo", _from_open_meteo), ("met_no", _from_met_no)):
+        t0 = time.time()
+        try:
+            hours = await fetch(6.5244, 3.3792)
+            out["sources"][name] = {
+                "ok": True, "hours": len(hours),
+                "first_hour": {"temp_c": hours[0].temp_c, "rh_pct": hours[0].rh_pct},
+                "seconds": round(time.time() - t0, 2)}
+        except Exception as e:
+            out["sources"][name] = {
+                "ok": False, "error_type": type(e).__name__,
+                "error": str(e)[:300], "seconds": round(time.time() - t0, 2)}
+    out["ok"] = any(v["ok"] for v in out["sources"].values())
     return out
