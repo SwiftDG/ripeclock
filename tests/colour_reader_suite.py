@@ -24,6 +24,7 @@ CASES = [
     ("overripe_spots",  {"overripe"}),
     ("basket_only",     {"__reject__"}),
     ("dim_light",       {"__reject__"}),
+    ("ripe_on_grass",   {"red", "light_red"}),
 ]
 
 

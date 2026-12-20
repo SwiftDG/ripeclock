@@ -417,6 +417,12 @@ function loadImg(src){
 const TEXTURE_MAX = 0.03;   // weave is fine texture, tomato skin is smooth
 const MIN_FRUIT_FRAC = 0.08; // the fruit has to fill a real part of the frame
 const MIN_MEDIAN_V = 0.30;  // below this the photo is too dark to judge
+const EDGE_INSET = 0.15;    // ignore the outer frame, where the background lives
+// Unripe tomatoes are a yellow green. Grass and leaves run bluer, and the
+// texture test does not catch them because background foliage is usually out
+// of focus, which makes it smooth. Stopping the green band at 105 keeps
+// mature green fruit and drops most of the lawn.
+const GREEN_HUE_MAX = 105;
 
 // Separable box blur. Comparing a pixel with its blurred neighbourhood tells
 // a woven basket from fruit: brown weave and orange tomato sit in the same
@@ -466,9 +472,20 @@ function analyse(img){
     lum[i] = (0.299 * d[p] + 0.587 * d[p+1] + 0.114 * d[p+2]) / 255;
   const blur = boxBlur(lum, W, H, 3);
 
+  // Only judge the middle of the frame. The page asks you to hold the phone
+  // so the basket fills it, which puts the fruit in the centre and the grass,
+  // ground and passing feet around the edge. A photo of ripe tomatoes on a
+  // lawn used to come back as "Pink, 53% turned red" because two fifths of
+  // what it counted as fruit was grass.
+  const x0 = Math.floor(W * EDGE_INSET), x1 = Math.ceil(W * (1 - EDGE_INSET));
+  const y0 = Math.floor(H * EDGE_INSET), y1 = Math.ceil(H * (1 - EDGE_INSET));
+  const considered = Math.max(1, (x1 - x0) * (y1 - y0));
+
   let red = 0, orange = 0, green = 0, dark = 0, n = 0;
   const vals = new Float32Array(total);
   for (let i = 0, p = 0; i < total; i++, p += 4){
+    const px = i % W, py = (i / W) | 0;
+    if (px < x0 || px >= x1 || py < y0 || py >= y1) continue;
     const r = d[p] / 255, g = d[p+1] / 255, b = d[p+2] / 255;
     const mx = Math.max(r,g,b), mn = Math.min(r,g,b), v = mx, s = mx ? (mx - mn) / mx : 0;
     if (s < 0.35 || v < 0.15) continue;                   // background and deep shadow
@@ -480,7 +497,7 @@ function analyse(img){
       else h = 60 * ((r - g) / (mx - mn) + 4);
     }
     if (h < 0) h += 360;
-    const fruit = (h <= 40 || h >= 330) || (h >= 55 && h <= 150);
+    const fruit = (h <= 40 || h >= 330) || (h >= 55 && h <= GREEN_HUE_MAX);
     if (!fruit) continue;
     // Rot is dull, dark and smooth. Bare wood shares that colour but not that
     // smoothness, and the texture test above has already removed the weave, so
@@ -494,7 +511,7 @@ function analyse(img){
     if (h <= 15 || h >= 330) red++; else if (h <= 40) orange++; else green++;
   }
 
-  if (n < MIN_FRUIT_FRAC * total){
+  if (n < MIN_FRUIT_FRAC * considered){
     rejectPhoto("Not much fruit in that frame. Hold the phone closer, or tap a colour above.");
     return;
   }

@@ -14,6 +14,16 @@ W, H = 800, 600
 OUT = pathlib.Path(__file__).resolve().parents[1] / "static" / "testdata"
 
 
+def grass(d, rng):
+    """Out of focus lawn. Smooth, so the texture test does not remove it, and
+    green, so a naive hue range counts it as unripe fruit. A real photo of
+    ripe tomatoes on grass used to read as Pink, 53% turned red."""
+    for y in range(0, H, 6):
+        for x in range(0, W, 6):
+            d.ellipse([x, y, x + 9, y + 9],
+                      fill=(rng.randint(60, 105), rng.randint(120, 170), rng.randint(40, 80)))
+
+
 def weave(d, rng):
     for y in range(0, H, 18):
         for x in range(0, W, 34):
@@ -40,14 +50,23 @@ def calyx(d, cx, cy, r):
                   fill=(46, 96, 42))
 
 
-def build(name, reds, oranges, greens, rot=0, dim=1.0, fruit=True, seed=7):
+def build(name, reds, oranges, greens, rot=0, dim=1.0, fruit=True, seed=7,
+          background="weave", inset=0):
     rng = random.Random(seed)
     im = Image.new("RGB", (W, H))
     d = ImageDraw.Draw(im)
-    weave(d, rng)
+    if background == "grass":
+        grass(d, rng)
+        # the basket sits in the middle, lawn shows all round the edge
+        d.ellipse([W * 0.16, H * 0.12, W * 0.84, H * 0.95], fill=(173, 140, 92))
+        weave_box = True
+    else:
+        weave(d, rng)
+        weave_box = False
     spots = []
     if fruit:
-        spots = [(rng.randint(90, W - 90), rng.randint(90, H - 90))
+        mx, my = (160, 150) if weave_box else (90, 90)
+        spots = [(rng.randint(mx, W - mx), rng.randint(my, H - my))
                  for _ in range(reds + oranges + greens)]
         cols = [(198, 38, 28)] * reds + [(222, 120, 40)] * oranges + [(104, 150, 54)] * greens
         rng.shuffle(cols)
@@ -74,3 +93,4 @@ if __name__ == "__main__":
     build("overripe_spots", 22, 0, 0, rot=16, seed=11)
     build("basket_only", 0, 0, 0, fruit=False)
     build("dim_light", 20, 3, 1, dim=0.42)
+    build("ripe_on_grass", 14, 2, 0, background="grass", seed=23)
