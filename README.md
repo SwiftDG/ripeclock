@@ -12,7 +12,7 @@ and shows how many kilograms, and how much money, each choice saves before you c
 
 Built for Arbiter Hacks V1, Theme Track: Rethinking Waste.
 
-**Live app:** PASTE_RENDER_URL_HERE
+**Live app:** https://ripeclock.onrender.com
 
 | Start | Reading the fruit | The decision |
 |---|---|---|
@@ -29,7 +29,7 @@ The tools that already predict shelf life, such as Empa's Coldtivate, are built 
 ```
 photo ──► colour analysis (in the browser) ──► ripeness stage
                                                     │
-location ─► Open-Meteo hourly forecast ─► T, RH ────┤
+location ─► hourly forecast (Open-Meteo, met.no) ──► T, RH ─┤
                                                     ▼
                          temperature-rate model (Q10) per storage option
                                                     │

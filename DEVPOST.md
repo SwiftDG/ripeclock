@@ -1,6 +1,6 @@
 # Devpost submission text (Theme Track: Rethinking Waste)
 
-Everything below is ready to paste. Fill the two placeholders marked `PASTE_`.
+Everything below is ready to paste. Only the YouTube link is still missing.
 
 ---
 
@@ -28,14 +28,17 @@ It also works when the forecast will not load. Markets are exactly where mobile 
 - Shelf life: a temperature-rate (Q10) model that spends each stage's life budget hour by hour over the Open-Meteo forecast.
 - The clay-pot cooler's effect is computed from the forecast humidity using the wet-bulb temperature (Stull 2011). In humid Lagos air it gives a few degrees of cooling, and the app says so.
 - A decision layer turns the hours into kilograms and naira at risk, and picks the best action.
-- Tested with 18 backend tests and a browser suite that drives the real page through a photo, a hand-set stage, geolocation, an empty price, a genuine weather outage and recovery, and layout at 320 px and 360 px.
+- Two weather sources. Open-Meteo first, MET Norway's Locationforecast if that fails, then the last forecast we managed to fetch, labelled on screen as not fresh. met.no goes six-hourly after about two and a half days, so each point is held for the gap it covers rather than counted as one hour.
+- Tested with 50 checks: 24 backend tests under pytest, 20 that drive a real browser, and 6 that push the colour reader at the cases that break it.
 
 ## Challenges we ran into
-Getting the colour analysis to ignore the brown basket, which sits in almost the same hue range as orange tomatoes. We had to separate them by saturation and brightness.
+Telling the brown basket from orange fruit. Raffia and ripe tomato sit in almost the same hue and saturation range, so no colour threshold separates them, and a photo of an empty basket came back as a confident "Pink, 54% turned red". The fix was texture rather than colour: basket weave is fine, high-frequency detail and tomato skin is not, so every pixel is compared with a blurred copy of the frame. That drops about 92% of the weave.
 
-Being honest about the physics. Evaporative coolers work far better in dry northern Nigeria than in humid Lagos, so the model computes the real cooling from humidity instead of assuming a fixed drop. The honest answer is a few degrees, and the app shows that rather than a brochure number.
+Being honest about the physics. Evaporative coolers work far better in dry northern Nigeria than in humid Lagos, so the model computes the real cooling from the forecast humidity instead of assuming a fixed drop. The honest answer is a few degrees, and the app shows that rather than a brochure number.
 
-Testing found that the forecast was reading the wrong hour anywhere outside West Africa, because the first version worked out "now" by adding a fixed offset to UTC. It now takes local time from the API. That bug would have silently skewed every result for a user who pressed "Use my location".
+Testing found the forecast was reading the wrong hour anywhere outside West Africa, because the first version worked out "now" by adding a fixed offset to UTC. That would have silently skewed every result for anyone who pressed "Use my location", with nothing on screen looking wrong.
+
+The last bug only appeared in production. The deployed app could not reach Open-Meteo at all, while the same code worked locally and Open-Meteo answered in 230 ms. Rather than guess, we shipped a diagnostic endpoint that reports what the host resolves and what the real error was. It came back 429 Too Many Requests: Open-Meteo's free tier limits by IP address, a free Render instance shares its outbound IP with other tenants, and that IP was already over the limit. No amount of fixing our own code would have solved it, so the forecast now falls back to MET Norway, then to the last forecast it managed to fetch, then to asking the trader for a reading. The offline path we built for traders with no signal turned out to be the thing that kept the deployed app working.
 
 ## What we learned
 How much of food loss is a timing problem. The cheap fixes already exist. What is missing is knowing early enough that a basket is running out of time.
@@ -49,6 +52,6 @@ Calibrate the model with side-by-side baskets, release a WhatsApp version (send 
 python, fastapi, javascript, html, svg, open-meteo, gemini, render
 
 ## Links
-- Live app: PASTE_RENDER_URL_HERE
-- Repository: PASTE_GITHUB_URL_HERE
+- Live app: https://ripeclock.onrender.com
+- Repository: https://github.com/SwiftDG/ripeclock
 - Demo video: PASTE_YOUTUBE_UNLISTED_URL_HERE
